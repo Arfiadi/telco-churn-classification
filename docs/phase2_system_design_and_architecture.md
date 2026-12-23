@@ -1,20 +1,25 @@
 # System Design & Architecture Document: Telco Churn Intelligent Retention Platform (Phase 2)
 
-**Date:** October 2026  
-**Status:** Implemented & Fully Operational (Production-Ready)  
-**Target Project:** `Telco Churn Classification & Decisioning`  
+**Date:** December 2026  
+**Status:** Implemented, Remediated & Operational (`v2.2`)  
+**Target Project:** `Telco Churn Classification & Decisioning`
 
 ---
 
 ## 1. Executive Summary & Vision
 
-Pada **Fase 1**, repositori telah distandarisasi ke tingkat kesiapan produksi (*production-grade*):
-1. Seluruh transformasi fitur dienkapsulasi dalam modular `src/transformers.py` yang bebas dari kebocoran data (*zero data leakage*).
-2. Model **LightGBM** telah dioptimalkan secara Bayesian menggunakan Optuna (Holdout ROC-AUC: `0.8447`).
-3. Kebijakan klasifikasi telah dialihkan dari metrik probabilistik generik ($\tau = 0.50$) ke **Profit-Driven Thresholding** ($\tau^* = 0.39$) yang memaksimalkan *Expected Net Value* retensi.
+Pada **Fase 1** (diproduksi secara kanonis oleh `uv run python -m src.train`), repositori telah distandarisasi ke tingkat produksi (*production-grade*):
+1. Seluruh transformasi fitur dienkapsulasi di [`src/transformers.py`](../src/transformers.py) tanpa kebocoran data (*zero data leakage*), memakai `SimpleImputer(strategy='median')` tanpa `StandardScaler` dan `OneHotEncoder(drop=None)`.
+2. Ablasi 5-fold CV memenangkan set fitur **`full`** (53 kolom ter-encode → 23 fitur induk), dituning dengan Optuna TPE 25 trial (CV ROC-AUC `0.8501`), diaudit kalibrasi (`calibrator: None`), dan dievaluasi pada holdout `n = 1,409` (**ROC-AUC `0.8466`**, **PR-AUC `0.6618`**, **Brier `0.1352`**, **Log-Loss `0.4155`**, **ECE `0.0248`**).
+3. Kebijakan klasifikasi dialihkan dari `0.50` (`$20,978.64` net profit) ke **Unified Unit Economics** (`src/services/economics.py`): ambang global optimal OOF **$\tau^* = 0.18$** (**`$29,044.35`**) dan benchmark **Customer-Specific EV** (`mean_threshold = 0.2447`, **`$30,062.45`**).
 
-**Fase 2 mentransformasi model prediktif ini menjadi sistem operasional cerdas (*Intelligent Retention Platform*)**:
-> **Visi:** Bukan hanya menjawab *"Siapa yang berisiko churn?"*, melainkan memberikan diagnosis *"Mengapa mereka ingin pergi?"* (via TreeSHAP) dan secara otomatis merumuskan *"Tindakan intervensi apa yang paling menguntungkan serta personal?"* (via Agentic AI Retention Copilot dengan *business guardrails*).
+**Fase 2 mentransformasi model prediktif ini menjadi platform retensi cerdas (*Intelligent Retention Platform*)**:
+> **Visi:** Menjawab *"Siapa yang berisiko churn?"* (LightGBM + Unit Economics), *"Mengapa mereka berisiko?"* (Aggregated Parent-Feature TreeSHAP), dan *"Intervensi apa yang paling menguntungkan serta aman?"* (PydanticAI Retention Copilot dengan guardrails terprogram & Exhaustive ROI Fallback Engine).
+
+### Framing Transparency & Observational Counterfactual Caveat
+* **Observational Counterfactual Proxy:** `simulate_churn_impact` menghasilkan *observational counterfactual proxy* (*upper-bound directional signal* dari model ML atas perubahan fitur profil), **bukan estimasi uplift kausal hasil A/B testing**. Seluruh output rencana retensi mencantumkan flag `is_observational_proxy=True`.
+* **Asumsi Skenario Unit Economics:** Parameter `horizon_months=12`, `gross_margin_rate=0.30`, `acceptance_rate=0.50`, `max_incentive_budget_usd=$20.00`, dan `default_intervention_cost_usd=$20.00` adalah asumsi skenario bisnis yang dapat dikonfigurasi via `.env` — bukan kolom observasional dari dataset IBM Telco.
+* **Global $\tau^*$ vs Customer-Specific EV:** Ambang global $\tau^* = 0.18$ menetapkan satu cut-off seragam untuk seluruh portofolio, sedangkan *customer-specific EV break-even threshold* ($\tau_i = C / (0.50 \cdot \text{MarginCLV}_i)$) menyesuaikan kelayakan intervensi terhadap margin masing-masing pelanggan.
 
 ---
 
@@ -22,190 +27,159 @@ Pada **Fase 1**, repositori telah distandarisasi ke tingkat kesiapan produksi (*
 
 ### 2.1. Functional Requirements (FR)
 
-| ID | Modul | Deskripsi Kebutuhan |
+| ID | Modul | Deskripsi Kebutuhan (Implementasi Aktual) |
 | :--- | :--- | :--- |
-| **FR-1** | **Single Customer Simulator** | Input interaktif untuk parameter pelanggan (kontrak, tagihan, layanan proteksi, tenure) dengan kalkulasi probabilitas churn real-time. |
-| **FR-2** | **Profit-Driven Decision Engine** | Evaluasi probabilitas terhadap ambang batas dinamis $\tau^* = 0.39$ atau custom slider, menampilkan rekomendasi tindakan: *"Intervene"* vs *"Do Not Intervene"*. |
-| **FR-3** | **Explainable AI (XAI) Visualizer** | Visualisasi kontribusi fitur lokal (*SHAP Waterfall Plot*) untuk setiap pelanggan individu, menyorot 3 faktor pendorong risiko (*risk drivers*) dan faktor pelindung (*protective factors*). |
-| **FR-4** | **What-If Scenario Sandbox** | Kemampuan mengubah satu atau beberapa fitur (misal: memindahkan pelanggan dari *Month-to-month* ke *1-Year Contract* atau menambahkan paket *TechSupport*) dan langsung mengamati penurunan probabilitas churn secara real-time. |
-| **FR-5** | **Agentic Retention Copilot** | LLM Agent terintegrasi yang menerima profil pelanggan + Top SHAP drivers, lalu menghasilkan draf strategi retensi personal (pesan penawaran, skrip agen CS, rekomendasi diskon/bundling) yang terkunci pada batasan budget unit economics ($\le \$20$). |
-| **FR-6** | **Batch Analysis & Priority Queue** | Kemampuan mengunggah file CSV daftar pelanggan, menghasilkan skor risiko batch, dan mengurutkan pelanggan berdasarkan *Expected Loss* ($P(\text{churn}) \times \text{CLV}$) untuk antrean kerja tim retensi. |
-| **FR-7** | **Report & Brief Generator** | Ekspor ringkasan strategi retensi pelanggan ke format PDF/Markdown siap pakai untuk tim operasional *Customer Success*. |
+| **FR-1** | **Single Customer Profiler** | Input interaktif 19 parameter pelanggan (`pages/1_profiler.py`) dengan **auto-sinkronisasi dependensi layanan** (`PhoneService`/`MultipleLines`, `InternetService`/6 add-ons) agar selalu sesuai validasi lintas-kolom `CustomerProfile`. Mendukung konteks drill-down dari halaman Batch Queue. |
+| **FR-2** | **Profit-Driven Decision Engine** | Evaluasi probabilitas terhadap $\tau^* = 0.18$ atau slider kustom, menampilkan keputusan (*"Intervene"* / *"Do Not Intervene"*), **`MarginCLV`**, *Margin-Adjusted Expected Loss*, dan **`customer_break_even_threshold`**. |
+| **FR-3** | **Aggregated Explainable AI (XAI)** | Agregasi nilai TreeSHAP dari 53 kolom OHE ke **23 fitur induk** (`SHAPService`), menampilkan nilai asli (tidak diskalakan), top risk drivers & retention anchors, serta narasi Bahasa Indonesia sadar nilai & arah. |
+| **FR-4** | **What-If Scenario Sandbox** | `@st.fragment` eksperimen perubahan fitur dengan estimasi biaya perk dinamis (`<= $20.00`, bundle cap saat multi-pilihan), mengecualikan add-on internet bila `InternetService == "No"`, serta disclaimer *observational counterfactual proxy*. |
+| **FR-5** | **Agentic Retention Copilot** | Agen PydanticAI dengan `@agent.output_validator` (`ModelRetry`, tanpa *silent clamping*), wajib grounding tool `simulate_churn_impact` & `calculate_retention_roi` untuk intervensi berbayar pelanggan berisiko, pagu `$0.00–$20.00`, dan larangan kata `"churn"` / `"berhenti berlangganan"` pada `outreach_script`. |
+| **FR-6** | **Batch Analysis & Priority Queue** | Pemuatan cepat `data/telco_churn.parquet` (atau CSV upload tervalidasi `validate_batch_dataframe`), pengurutan berdasarkan **Margin-Adjusted Expected Loss**, **4-tier priority queue** aktif, seleksi baris `st.dataframe(..., on_select="rerun")`, dan tombol **drill-down** langsung ke Profiler. |
+| **FR-7** | **Retention Brief Export** | Ekspor **Markdown Retention Brief (`.md`)** (`btn_export_brief`, `text/markdown`) berisi profil, metrik risiko/CLV/break-even, top SHAP drivers & anchors, rekomendasi paket & biaya, proyeksi nilai bersih dengan caveat kontrafaktual, naskah outreach, dan `generation_source`. |
 
 ### 2.2. Non-Functional Requirements (NFR)
 
 * **NFR-1 (Latency):**
-  * Inferensi pipeline ML: $\le 100 \text{ ms}$ per inferensi tunggal.
-  * Komputasi SHAP lokal: $\le 250 \text{ ms}$ menggunakan pra-inisialisasi `TreeExplainer`.
-  * Generasi respons LLM Copilot: Menggunakan model latensi rendah (`gemini-3.5-flash-lite`) dengan waktu respon awal $\le 1.5 \text{ detik}$.
-* **NFR-2 (Resource Constraints & Local-First):**
-  * Ringan CPU dan RAM-constrained: Seluruh komputasi inferensi dan SHAP berjalan efisien di CPU tanpa ketergantungan GPU (CUDA).
-  * Penggunaan memori dasar aplikasi web: $\le 500 \text{ MB}$.
-* **NFR-3 (Data Safety & Privacy):**
-  * Stateless inference: Data pelanggan tidak disimpan permanen di server pihak ketiga tanpa enkripsi.
-  * PII masking: ID pelanggan dan data sensitif di-anonymize sebelum dikirim ke context window LLM.
-  * API Keys (Gemini / OpenRouter) dimuat aman via `.env`, Streamlit Cloud Secrets (`st.secrets`), atau session browser (in-app UI), dilarang di-hardcode.
-* **NFR-4 (Modularity & Maintainability):**
-  * Arsitektur modular memisahkan *Engine Core* (`src/`), *API/Service Layer*, dan *Presentation Layer*.
+  * Inferensi pipeline LightGBM di CPU: cepat/interaktif (`< 100 ms` per pelanggan tunggal).
+  * Komputasi SHAP lokal: pra-inisialisasi `shap.TreeExplainer` melalui `@st.cache_resource` / singleton.
+  * LLM Copilot: mengutamakan model latensi rendah **`gemini-2.5-flash-lite`** pada ladder aktif Gemini.
+* **NFR-2 (Resource & Streamlit 2026 Standards):**
+  * CPU-only, tanpa ketergantungan GPU.
+  * Kepatuhan penuh `.agents/rules/streamlit.md`: `st.navigation`/`st.Page`, `@st.cache_data` (data Parquet & laporan governance JSON), `@st.cache_resource` (singleton service/model), `@st.fragment` (partial rerun What-If & Copilot), `st.session_state`, dan atribut `alt` pada visualisasi.
+* **NFR-3 (Data Safety, Privacy & Credential Isolation):**
+  * **PII Masking:** ID pelanggan disamarkan secara deterministik menjadi `CUST-ANON-<SHA256[:6].upper()>` sebelum dikirim ke prompt LLM eksternal.
+  * **Session-Isolated API Keys:** `AgentService` menyimpan API key eksplisit hanya pada atribut instance — **nol mutasi `os.environ`**, sehingga sesi pengguna paralel tidak saling mencemari.
+  * Sumber rahasia dibaca read-only dari input sesi UI, `.env` (`os.getenv`), atau `st.secrets`.
+* **NFR-4 (Modularity & Resilience):**
+  * Pemisahan tegas antara `src/train.py`, `src/services/` (UI-agnostic), `src/ui/`, dan `pages/`.
+  * Fallback otomatis ke **Exhaustive ROI Optimizer** (`HeuristicRetentionEngine`) untuk garansi *zero-downtime*.
 
 ---
 
 ## 3. High-Level System Architecture
 
-Arsitektur sistem dirancang dengan pendekatan **Clean Architecture** berlapis:
-
 ```mermaid
 graph TD
-    subgraph UI ["Presentation Layer (Streamlit Pages)"]
-        A1["1_profiler.py<br/>(Interactive Simulator & Sandbox)"]
-        A2["1_profiler.py<br/>(SHAP Waterfall & Risk Gauges)"]
-        A3["2_batch_queue.py<br/>(Batch Upload & Priority Queue)"]
-        A4["1_profiler.py<br/>(AI Retention Copilot Card)"]
+    subgraph UI ["Presentation Layer (Streamlit 2026 Multi-Page)"]
+        A0["app.py (st.navigation & st.Page)"]
+        A1["pages/1_profiler.py<br/>(Synced Inputs, SHAP, What-If, Copilot, FR-7 Brief)"]
+        A2["pages/2_batch_queue.py<br/>(Parquet/CSV Validator, 4-Tier Queue, Drill-Down)"]
+        A3["pages/3_governance.py<br/>(Live Curves, Calibration, ROC, SHAP, PSI Drift)"]
+        AU["src/ui/ (common.py, components.py, styles.py)"]
     end
 
-    subgraph Service ["Application & Business Logic Layer (src/services/)"]
-        B1["Inference Service<br/>(Validation & Pipeline Runner)"]
-        B2["Decision & Profit Engine<br/>(Cost-Benefit Matrix & Threshold Tau)"]
-        B3["XAI Service (TreeSHAP)<br/>(Local Waterfall & Explanations)"]
-        B4["Agent Service (PydanticAI)<br/>(Multi-Provider Ladder & Guardrails)"]
-        B5["Heuristic Fallback Engine<br/>(Zero-Downtime Deterministic Plan)"]
+    subgraph Service ["Service & Business Logic Layer (src/services/)"]
+        B1["InferenceService<br/>(validate_batch_dataframe + optional PlattCalibrator)"]
+        B2["economics.py<br/>(UnitEconomicsConfig, MarginCLV, EV & ROI)"]
+        B3["SHAPService<br/>(53 -> 23 Parent Aggregated TreeSHAP)"]
+        B4["GovernanceService<br/>(Live Report, Threshold Lookup, PSI Drift)"]
+        B5["AgentService (PydanticAI)<br/>(PII Mask, Isolated Keys, @agent.output_validator)"]
+        B6["HeuristicRetentionEngine<br/>(Exhaustive ROI Optimizer Fallback)"]
+        B7["agent_tools.py & schemas.py<br/>(Catalog, Proxy Sim, Strict Pydantic v2)"]
     end
 
-    subgraph Core ["Machine Learning Core (src/)"]
-        C1["src.transformers<br/>TelcoFeatureEngineer"]
-        C2["Pretrained Pipeline<br/>ColumnTransformer + LightGBM"]
-        C3["Metadata & Config<br/>Threshold: 0.39, Feature Specs"]
+    subgraph Core ["ML Core & Canonical Artifacts"]
+        C1["src/train.py & src/transformers.py"]
+        C2["models/telco_churn_lgbm_pipeline.joblib<br/>(v2.2, calibrator: None, tau*: 0.18)"]
+        C3["models/model_governance_report.json"]
+        C4["data/telco_churn.parquet"]
     end
 
-    subgraph External ["Multi-Tier LLM Gateway"]
-        D1["Primary: Google Gemini<br/>(gemini-3.5-flash-lite)"]
-        D2["Secondary: OpenRouter<br/>(openrouter/free)"]
+    subgraph External ["Active Multi-Provider LLM Gateway"]
+        D1["Primary: Google Gemini<br/>(gemini-2.5-flash-lite -> 2.5-flash -> flash-latest)"]
+        D2["Failover: OpenRouter<br/>(openrouter/free -> gemma-4-31b -> gemma-4-26b)"]
     end
 
-    A1 -->|Raw Input Payload| B1
-    A2 -->|Request Explanation| B3
-    A3 -->|Batch CSV| B1
-    A4 -->|Trigger Action Plan| B4
+    A0 --> A1 & A2 & A3
+    AU -.-> A1 & A2 & A3
+    A1 --> B1 & B3 & B5
+    A2 -->|Parquet/Upload| B1
+    A2 -->|drilldown_profile| A1
+    A3 --> B4
+    A2 -.->|batch_df for PSI| B4
 
-    B1 --> C1
-    C1 --> C2
-    C2 --> B1
-    B1 --> B2
-    B2 --> A1
+    B1 --> B2 & C2
+    B3 --> B1 & C2
+    B4 --> C3
+    B5 --> B7 & B6
+    B7 --> B1 & B2
+    C1 --> C2 & C3 & C4
 
-    B3 --> C2
-    B3 --> A2
-
-    B4 -->|Primary Run| D1
-    D1 -.->|503/404 Failover| D2
-    D2 -.->|Offline/No Key Fallback| B5
-    B4 --> A4
+    B5 -->|Primary| D1
+    D1 -.->|Error/429| D2
+    D2 -.->|Offline/No Key| B6
 ```
 
 ---
 
 ## 4. Detailed Component Design
 
-### 4.1. Core Serving Pipeline (`InferenceService`)
-* **Input Validation:** Skema Pydantic (`CustomerProfile`) memvalidasi seluruh 19 fitur mentah (tipe data, rentang nilai `tenure` $[0, 72]$, `MonthlyCharges` $[18, 120]$, dan nilai kategorial valid).
-* **Pipeline Execution:** Model dimuat sekali saat startup (`joblib.load('models/telco_churn_lgbm_pipeline.joblib')`).
-* **Output Payload:**
+### 4.1. Core Serving Pipeline (`InferenceService` & `economics.py`)
+* **Strict Schema Validation:** [`CustomerProfile`](../src/services/schemas.py) memvalidasi seluruh 19 fitur mentah serta dependensi lintas-kolom (`validate_service_dependencies`): `PhoneService="No"` memaksa `MultipleLines="No phone service"`, dan `InternetService="No"` memaksa seluruh 6 add-on internet bernilai `"No internet service"` (dan sebaliknya).
+* **Batch Validation:** `validate_batch_dataframe(df)` memeriksa kekosongan DataFrame, keberadaan 19 kolom fitur wajib, dan parseabilitas numerik `tenure`, `MonthlyCharges`, `TotalCharges` (mentoleransi string kosong/`NaN` pada `TotalCharges`).
+* **Contoh Output Payload Aktual (Persona `P-01-TECH-FRICT`, `tau* = 0.18`):**
   ```json
   {
-    "churn_probability": 0.7847,
-    "optimal_threshold": 0.3900,
+    "customer_id": "P-01-TECH-FRICT",
+    "churn_probability": 0.7437,
+    "optimal_threshold": 0.18,
     "decision": "INTERVENE",
-    "expected_loss": 588.52,
+    "margin_clv": 306.0,
+    "expected_loss": 227.56,
+    "customer_break_even_threshold": 0.1307,
     "risk_level": "HIGH_RISK"
   }
   ```
+* **Priority Queue (4-Tier Aktif di `pages/2_batch_queue.py`):**
+  * `P1 - Kritis (High Value)`: `risk_level == "HIGH_RISK"` (`prob >= 0.60`) **dan** `expected_loss >= $150.00`
+  * `P2 - Prioritas Tinggi`: `risk_level == "HIGH_RISK"`
+  * `P3 - Waspada (Intervene)`: `risk_level == "MODERATE_RISK"` (`tau <= prob < 0.60`)
+  * `P4 - Monitoring Rutin`: `risk_level == "LOW_RISK"` (`prob < tau`)
 
-### 4.2. Explainability Engine (`XAIService`)
-* **Inisialisasi Caching:** `shap.TreeExplainer` diinisialisasi sekali dari step classifier LightGBM di dalam pipeline.
-* **Transformasi Fitur:** Input mentah ditransformasikan terlebih dahulu melalui `pipeline[:-1]` untuk mendapatkan matriks numerik biner hasil One-Hot Encoding.
-* **Ekstraksi Kontributor Utama:** Mengambil 3 fitur teratas dengan nilai SHAP positif tertinggi (*risk drivers*) dan 3 fitur dengan nilai SHAP paling negatif (*retention anchors*).
-* Nilai-nilai ini diterjemahkan ke dalam bahasa bisnis yang manusiawi (misal: `"Contract = Month-to-month (+0.35 risiko)"`, `"TechSupport = No (+0.12 risiko)"`).
+### 4.2. Parent-Feature Aggregated Explainability (`SHAPService`)
+* Membangun pemetaan dinamis `OneHotEncoder` → fitur induk langsung dari `preprocessor.transformers_` (mendukung `drop=None`, `drop='first'`, `drop='if_binary'`, dan nested `Pipeline`).
+* Menjumlahkan nilai SHAP lintas kolom OHE per fitur induk (*exact Shapley additivity*), menjaga nilai fitur asli dari `X_fe` tanpa z-score leakage, dan memetakan seluruh **23 fitur induk** ke narasi Bahasa Indonesia sadar nilai **dan** arah.
+* Apabila kalibrator eksternal diaktifkan di masa mendatang, docstring eksplisit menyatakan bahwa nilai SHAP mencerminkan *log-odds margin* model LightGBM yang mendasarinya.
 
-### 4.3. Agentic Retention Copilot (PydanticAI Agent)
-Untuk mencegah "halusinasi", memvalidasi anggaran, dan memastikan keakuratan prediktif, agen AI diorkestrasi menggunakan **PydanticAI** dengan kapabilitas *Tool Calling*:
+### 4.3. Agentic Retention Copilot (`AgentService` & `HeuristicRetentionEngine`)
+* **Programmatic Guardrails (`@agent.output_validator`):**
+  1. Menolak migrasi/downgrade kontrak pada pelanggan dengan `Contract` `One year` atau `Two year` (memicu `ModelRetry`).
+  2. Menolak penawaran add-on internet (`PERK-TECH-SEC-BUNDLE`, `PERK-DEVICE-PROTECT`, atau kata kunci terkait) saat `InternetService == "No"`.
+  3. Untuk pelanggan berisiko yang diberi penawaran berbayar (`cost > 0`), mewajibkan `simulate_churn_impact` dan `calculate_retention_roi` telah dipanggil dan angkanya cocok dalam toleransi `±0.02` (probabilitas) dan `±$2.00` (net value).
+  4. Menolak biaya di luar `$0.00–$20.00` via `ModelRetry` (**tanpa silent clamping**).
+  5. `RetentionPlan` memvalidasi `simulated_churn_prob` di `[0, 1]`, melarang kata `"churn"` / `"berhenti berlangganan"` pada `outreach_script`, menyertakan `selected_perk_id`, dan mengunci `is_observational_proxy=True`.
+* **Active LLM Ladder & Fallback:**
+  * **Primary (Gemini):** `GEMINI_MODEL` (default `gemini-2.5-flash-lite`) → `gemini-2.5-flash` → `gemini-flash-latest`.
+  * **Secondary (OpenRouter):** `openrouter/free` → `google/gemma-4-31b-it:free` → `google/gemma-4-26b-a4b-it:free`.
+  * **Offline Deterministic Fallback (`HeuristicRetentionEngine`):** *Exhaustive ROI Optimizer* atas seluruh penawaran yang memenuhi syarat (`get_eligible_retention_offers`); memilih paket dengan `projected_net_value_usd > 0.0` tertinggi (tie-break: kecocokan top-3 parent feature SHAP), atau `PERK-LOYALTY-VIP` (`$0.00`) jika pelanggan berisiko rendah atau tidak ada paket berbayar yang menghasilkan EV positif.
 
-```mermaid
-sequenceDiagram
-    autonumber
-    actor CS as Petugas Retensi / CS
-    participant UI as Dashboard Web
-    participant Agent as PydanticAI Retention Agent
-    participant ML as ML Tools (simulate_churn, calc_roi)
-    participant LLM as Multi-Tier LLM (Gemini / OpenRouter)
-
-    CS->>UI: Klik "Buat rencana retensi strategis" untuk Pelanggan X
-    UI->>Agent: RunContext (Profil + SHAP Drivers + Unit Economics)
-    Agent->>LLM: System Prompt + Ketersediaan Tools
-    LLM-->>Agent: Request Tool Call: simulate_churn("One year")
-    Agent->>ML: Eksekusi LightGBM Pipeline dengan kontrak baru
-    ML-->>Agent: Return: Probabilitas turun ke 31%
-    Agent->>LLM: Hasil Tool Call
-    LLM-->>Agent: Return JSON (RetentionPlan Pydantic Schema)
-    Agent->>UI: Render Action Card & Skrip Komunikasi
-```
-
-#### Struktur Prompt & Guardrail Contract:
-1. **Financial Rule:** Biaya insentif atau voucher tidak boleh melebihi margin penghematan ($C \le \$20$).
-2. **Contextual Target:** Penawaran harus secara spesifik menargetkan top SHAP driver pelanggan (contoh: jika churn dipicu oleh mahalnya tagihan *Fiber Optic*, tawarkan bundling *Security* gratis selama 3 bulan atau diskon tagihan flat $\$10$ dengan komitmen kontrak 1 tahun).
-3. **Structured Response Format:**
-   * **Root Cause Summary:** Penjelasan akar masalah pelanggan ingin berhenti berlangganan.
-   * **Recommended Retention Bundle:** Nama program, rincian benefit, estimasi biaya program.
-   * **Custom Outreach Pitch:** Naskah komunikasi (WhatsApp / Email / Telepon) ramah dan personal.
-   * **Projected Probability After Intervention:** Estimasi penurunan churn setelah intervensi.
+### 4.4. Live Governance & Drift Monitoring (`GovernanceService`)
+* Memuat [model_governance_report.json](../models/model_governance_report.json) (nol rumus kurva sintetis).
+* `get_metrics_at_threshold(threshold, source='holdout'|'oof')` melayani lookup dinamis untuk slider `pages/3_governance.py` beserta delta terhadap baseline `0.50`.
+* `compute_psi_drift(batch_df)` menghitung PSI pada 6 fitur baseline dengan penghalusan `eps=1e-4` dan klasifikasi `LOW_DRIFT` (`<0.10`), `MODERATE_DRIFT` (`<0.25`), `HIGH_DRIFT` (`>=0.25`).
 
 ---
 
-## 5. Technology Stack & Framework Selection
+## 5. Technology Stack Final
 
-Berdasarkan analisis kebutuhan, keandalan produksi, dan prinsip *Clean Architecture*, berikut adalah *Tech Stack* final:
-
-| Layer | Teknologi | Alasan Pemilihan |
+| Layer | Teknologi | Peran & Alasan Pemilihan |
 | :--- | :--- | :--- |
-| **Presentation (UI)** | **Streamlit (Modern 2026)** | Multi-page modern dengan `st.navigation`, `@st.fragment` untuk partial rerun What-If sandbox, responsif, dan ringan di RAM/CPU. |
-| **ML Inference** | **LightGBM + Scikit-Learn** | Berjalan di CPU murni, latensi < 100ms, terenkapsulasi secara modular di `src/transformers.py`. |
-| **Agentic Framework** | **PydanticAI** | Type-safe, native tool calling dengan `@agent.tool`, dependency injection via `RunContext`, dan validasi skema output `RetentionPlan`. |
-| **LLM Gateway** | **Google Gemini & OpenRouter** | **Primer:** Google Gemini 3.5 Flash Lite (kecepatan tinggi, akurat).<br/>**Sekunder:** OpenRouter API (`openrouter/free`). |
-| **Fail-Safe Layer** | **HeuristicRetentionEngine** | Engine aturan deterministik offline lokal untuk garansi zero-downtime saat tanpa koneksi/API key. |
-
-### Rekomendasi Arsitektur: **Hybrid Modular Design**
-1. **Core Logic Terpisah di `src/`:** Seluruh logika bisnis, inferensi, kalkulasi profit, dan pembuatan prompt (PydanticAI agent) ditaruh di dalam modul `src/services/` sehingga **100% agnostic terhadap UI**.
-2. **Offline Fallback:** Aplikasi akan dilengkapi dengan *Heuristic Rule-Engine* lokal sebagai cadangan jika API key OpenRouter kosong atau tidak ada koneksi internet, memastikan demo tidak pernah *crash*.
-
----
-
-## 6. Detailed Implementation Roadmap
-
-```
-Phase 2 Execution Plan
-├── Sprint 2.1: Foundation & Service Layer
-│   ├── Buat src/services/inference_service.py (Validator Pydantic & Model Runner)
-│   ├── Buat src/services/shap_service.py (TreeExplainer & Waterfall generator)
-│   └── Buat src/services/agent_service.py (LLM Prompt Templates & Guardrails)
-│
-├── Sprint 2.2: Streamlit Interactive Web Application
-│   ├── Bangun UI Layout: Sidebar Configuration, KPI Cards, Status Gauges
-│   ├── Tab 1: Single Customer Risk Profiler & Interactive What-If Sandbox
-│   ├── Tab 2: Batch Churn Analysis & Work Queue Table
-│   └── Tab 3: Model Governance, Performance & Cost-Benefit Calibration
-│
-├── Sprint 2.3: Agentic Copilot Integration
-│   ├── Konfigurasi OpenRouter API via .env & PydanticAI Setup
-│   ├── Real-time Streaming UI untuk Retention Action Plan
-│   └── Exportable Retention Brief (Download Markdown/Text)
-│
-├── Sprint 2.4: Testing & Documentation
-│   ├── Unit test untuk service layer
-│   └── Panduan pengoperasian aplikasi di README.md
-```
+| **Presentation (UI)** | **Streamlit (Modern 2026)** | `st.navigation`/`st.Page`, `@st.fragment`, `@st.cache_data`/`@st.cache_resource`, `st.dataframe` row selection. |
+| **Data Format** | **Apache Parquet (`pyarrow`)** | Pemuatan lokal cepat & hemat memori (`data/telco_churn.parquet`). |
+| **ML Core & Tuning** | **LightGBM + Scikit-Learn + Optuna** | CPU-first, bebas leakage (`src/train.py`), tuning TPE 25 trial, audit kalibrasi Brier/ECE. |
+| **Explainability** | **SHAP (`TreeExplainer`)** | Agregasi exact 53→23 parent features & narasi sadar nilai/arah. |
+| **Unit Economics** | **`src/services/economics.py`** | Satu sumber kebenaran `MarginCLV`, EV, break-even threshold, portfolio profit, & ROI. |
+| **Agentic Framework** | **PydanticAI + Pydantic v2** | Native tool calling, `RunContext`, `@agent.output_validator`, `ModelRetry`, strict schemas. |
+| **LLM Gateway** | **Google Gemini & OpenRouter** | Primer: `gemini-2.5-flash-lite` ladder; Failover: `openrouter/free` ladder. |
+| **Fail-Safe Layer** | **`HeuristicRetentionEngine`** | Exhaustive ROI optimizer lokal deterministik untuk garansi *zero-downtime*. |
+| **Packaging & Tests** | **`uv` (`pyproject.toml`, `uv.lock`) + `pytest`** | Reproduksibilitas lingkungan deterministik & automated regression suite. |
 
 ---
 
-## 7. Status Eksekusi
+## 6. Status Eksekusi & Arsitektur Selesai
 
-Desain arsitektur ini telah **disetujui**.
-Langkah selanjutnya adalah memulai implementasi sesuai panduan teknis pada `docs/agentic_ai_implementation_plan.md`.
+* [x] **Canonical Training Pipeline (`src/train.py`):** Parquet export, feature ablation (`full`), Optuna TPE (25 trials), calibration audit (`none`), learning curve, OOF $\tau^* = 0.18$, holdout audit (`ROC-AUC 0.8466`), global SHAP & PSI baselines.
+* [x] **Unified Economics & Strict Contracts:** `src/services/economics.py`, `src/services/schemas.py`, `tests/test_economics.py`.
+* [x] **Remediated XAI & Security:** `SHAPService` parent-feature aggregation, PII masking `CUST-ANON-<hash6>`, session-isolated API keys, active Gemini ladder, `@agent.output_validator` (`ModelRetry`), `HeuristicRetentionEngine` ROI optimizer.
+* [x] **Live Governance & Multi-Page Streamlit UI:** `GovernanceService`, `pages/1_profiler.py` (auto-sync + What-If dynamic cost + FR-7 Markdown export), `pages/2_batch_queue.py` (validation + 4-tier queue + drill-down), `pages/3_governance.py` (real curves + calibration + ROC + SHAP + PSI drift).
+* [ ] **Next Roadmap (Opsional):** Eksplorasi integrasi Agentic RAG pada [docs/agentic_rag_upgrade_plan.md](../docs/agentic_rag_upgrade_plan.md).
