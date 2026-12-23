@@ -7,10 +7,19 @@ and pre-approved retention package catalog queries.
 from typing import Any, Optional
 import numpy as np
 
+from src.services.economics import (
+    DEFAULT_ECONOMICS,
+    UnitEconomicsConfig,
+    evaluate_intervention_roi,
+)
 from src.services.inference_service import get_inference_service
 from src.services.schemas import CustomerProfile, RetentionPerk
 
+# Perks that require an active internet subscription
+_INTERNET_DEPENDENT_PERKS = frozenset({"PERK-TECH-SEC-BUNDLE", "PERK-DEVICE-PROTECT"})
+
 # Pre-approved Corporate Retention Catalog ($C <= $20.00)
+# target_drivers use aggregated parent feature names matching SHAPService output.
 RETENTION_CATALOG: list[RetentionPerk] = [
     RetentionPerk(
         perk_id="PERK-CONTRACT-MIGRATE",
@@ -18,7 +27,7 @@ RETENTION_CATALOG: list[RetentionPerk] = [
         description="Diskon tagihan $10/bulan selama 2 bulan (Total: $20) untuk komitmen kontrak 1 tahun.",
         cost_usd=20.00,
         feature_patch={"Contract": "One year"},
-        target_drivers=["Contract_Month-to-month", "Contract", "tenure"],
+        target_drivers=["Contract", "tenure", "TenureGroup"],
     ),
     RetentionPerk(
         perk_id="PERK-TECH-SEC-BUNDLE",
@@ -26,7 +35,7 @@ RETENTION_CATALOG: list[RetentionPerk] = [
         description="Gratis fasilitas Tech Support dan Online Security selama 3 bulan (Biaya: $15).",
         cost_usd=15.00,
         feature_patch={"TechSupport": "Yes", "OnlineSecurity": "Yes"},
-        target_drivers=["TechSupport_No", "OnlineSecurity_No", "InternetService_Fiber optic"],
+        target_drivers=["TechSupport", "OnlineSecurity", "InternetService"],
     ),
     RetentionPerk(
         perk_id="PERK-AUTOPAY-CASHBACK",
@@ -34,7 +43,7 @@ RETENTION_CATALOG: list[RetentionPerk] = [
         description="Cashback kredit tagihan $10 untuk migrasi dari tagihan manual ke Bank Transfer otomatis.",
         cost_usd=10.00,
         feature_patch={"PaymentMethod": "Bank transfer (automatic)"},
-        target_drivers=["PaymentMethod_Electronic check", "PaymentMethod"],
+        target_drivers=["PaymentMethod"],
     ),
     RetentionPerk(
         perk_id="PERK-DEVICE-PROTECT",
@@ -42,7 +51,7 @@ RETENTION_CATALOG: list[RetentionPerk] = [
         description="Perlindungan ganti rugi perangkat keras gratis selama 2 bulan (Biaya: $10).",
         cost_usd=10.00,
         feature_patch={"DeviceProtection": "Yes"},
-        target_drivers=["DeviceProtection_No", "DeviceProtection"],
+        target_drivers=["DeviceProtection", "TotalServices"],
     ),
     RetentionPerk(
         perk_id="PERK-LOYALTY-VIP",
@@ -50,7 +59,7 @@ RETENTION_CATALOG: list[RetentionPerk] = [
         description="Apresiasi pelanggan setia: Kupon streaming gratis dan prioritas antrean CS (Biaya: $0).",
         cost_usd=0.00,
         feature_patch={},
-        target_drivers=["Contract_Two year", "Contract_One year", "tenure"],
+        target_drivers=["Contract", "tenure", "TenureGroup"],
     ),
 ]
 
@@ -60,35 +69,35 @@ def get_eligible_retention_offers(
     max_budget_usd: float = 20.00,
 ) -> list[RetentionPerk]:
     """
-    Returns pre-approved retention offers whose cost is within company budget constraints
-    and relevant to the customer's active features.
+    Returns pre-approved retention offers within the budget guardrail that are
+    service-compatible and relevant to the customer's active profile.
     """
-    eligible = []
+    eligible: list[RetentionPerk] = []
     cust_dict = customer_profile.model_dump()
+
     for perk in RETENTION_CATALOG:
         if perk.cost_usd > max_budget_usd:
             continue
 
-        # Prevent contract downgrade: If customer already has 'One year' or 'Two year',
-        # contract migration to 'One year' is not an eligible retention offer.
-        if perk.perk_id == "PERK-CONTRACT-MIGRATE" and cust_dict.get("Contract") != "Month-to-month":
+        # Always retain the zero-cost loyalty option as a safe fallback within budget
+        if perk.perk_id == "PERK-LOYALTY-VIP":
+            eligible.append(perk)
             continue
 
-        # For perks with empty feature patches (e.g. VIP loyalty appreciation),
-        # only offer to contracted or long-tenure customers
-        if not perk.feature_patch:
-            if cust_dict.get("Contract") in ["One year", "Two year"] or int(cust_dict.get("tenure", 0)) >= 12:
+        # Prevent contract downgrade for customers already on 1-year or 2-year contracts
+        if perk.perk_id == "PERK-CONTRACT-MIGRATE" and customer_profile.Contract != "Month-to-month":
+            continue
+
+        # Skip internet add-on bundles when customer has no internet service
+        if perk.perk_id in _INTERNET_DEPENDENT_PERKS and customer_profile.InternetService == "No":
+            continue
+
+        # For remaining perks with non-empty feature patches, include only if
+        # at least one feature changes from the customer's current value
+        if perk.feature_patch:
+            if any(cust_dict.get(k) != v for k, v in perk.feature_patch.items()):
                 eligible.append(perk)
-            continue
-
-        # Check if perk applies a real modification to the customer
-        is_relevant = False
-        for k, v in perk.feature_patch.items():
-            if cust_dict.get(k) != v:
-                is_relevant = True
-                break
-
-        if is_relevant:
+        else:
             eligible.append(perk)
 
     return eligible
@@ -99,33 +108,37 @@ def simulate_churn_impact(
     feature_modifications: dict[str, Any],
 ) -> dict[str, float]:
     """
-    Simulates a counterfactual what-if scenario by applying feature modifications
-    to the customer profile and scoring through the LightGBM pipeline.
+    Simulates an observational counterfactual what-if scenario by applying feature
+    modifications to the customer profile and scoring through the ML pipeline.
 
     Returns:
-        baseline_churn_prob: Float original churn probability.
-        new_churn_prob: Float simulated churn probability.
-        absolute_drop: Absolute probability reduction.
+        baseline_churn_prob: Original churn probability.
+        simulated_churn_prob: Simulated churn probability after feature patch.
+        absolute_drop: Absolute probability reduction (baseline - simulated).
         relative_drop_pct: Relative percentage drop ((P_old - P_new) / P_old) * 100%.
     """
     inference_svc = get_inference_service()
 
     # Score baseline
     base_res = inference_svc.predict_single(customer_profile)
-    p_baseline = base_res.churn_probability
+    p_baseline = float(base_res.churn_probability)
 
-    # Create modified profile
+    # Guard feature modifications: apply only keys present on CustomerProfile
     modified_data = customer_profile.model_dump()
-    for key, value in feature_modifications.items():
+    for key, value in (feature_modifications or {}).items():
         if key in modified_data:
             modified_data[key] = value
 
+    # Re-validate cross-field service dependencies through CustomerProfile
     modified_profile = CustomerProfile(**modified_data)
     new_res = inference_svc.predict_single(modified_profile)
-    p_new = new_res.churn_probability
+    p_new = float(new_res.churn_probability)
 
     abs_drop = float(np.round(p_baseline - p_new, 4))
-    rel_drop_pct = float(np.round((abs_drop / max(p_baseline, 1e-6)) * 100.0, 2))
+    if p_baseline <= 0.0:
+        rel_drop_pct = 0.0
+    else:
+        rel_drop_pct = float(np.round((abs_drop / p_baseline) * 100.0, 2))
 
     return {
         "baseline_churn_prob": p_baseline,
@@ -140,27 +153,18 @@ def calculate_retention_roi(
     current_prob: float,
     new_prob: float,
     incentive_cost: float,
-) -> dict[str, float]:
+    config: Optional[UnitEconomicsConfig] = None,
+) -> dict[str, Any]:
     """
-    Calculates unit economic financial impact of a proposed retention intervention:
-    Expected Net Profit = (Delta P(churn) * CLV) - Incentive Cost
-    where CLV = MonthlyCharges * 12 months.
+    Delegates retention unit-economic ROI evaluation to the unified economics engine.
+    Defaults to DEFAULT_ECONOMICS for deterministic margin-adjusted calculations.
+    Raises ValueError if incentive_cost is non-finite, negative, or exceeds budget guardrail.
     """
-    if incentive_cost > 20.00:
-        raise ValueError(f"Incentive cost ${incentive_cost:.2f} exceeds company budget guardrail ($20.00).")
-
-    annual_clv = float(monthly_charges * 12.0)
-    delta_prob = float(max(current_prob - new_prob, 0.0))
-    saved_clv = float(np.round(delta_prob * annual_clv, 2))
-    net_profit = float(np.round(saved_clv - incentive_cost, 2))
-    is_profitable = net_profit > 0.0
-    roi_pct = float(np.round((net_profit / max(incentive_cost, 1.0)) * 100.0, 2))
-
-    return {
-        "annual_clv": annual_clv,
-        "saved_clv": saved_clv,
-        "incentive_cost": incentive_cost,
-        "projected_net_value_usd": net_profit,
-        "is_profitable": is_profitable,
-        "roi_pct": roi_pct,
-    }
+    active_config = config if config is not None else DEFAULT_ECONOMICS
+    return evaluate_intervention_roi(
+        monthly_charges=monthly_charges,
+        current_prob=current_prob,
+        new_prob=new_prob,
+        incentive_cost=incentive_cost,
+        config=active_config,
+    )

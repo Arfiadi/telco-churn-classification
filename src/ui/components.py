@@ -2,7 +2,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 
-def render_risk_gauge(churn_prob: float, threshold: float = 0.39):
+def render_risk_gauge(churn_prob: float, threshold: float = 0.18):
     """Render a modern glassmorphism KPI gauge card perfectly aligned with the metric card family."""
     prob_pct = max(0.0, min(100.0, churn_prob * 100))
     thresh_pct = max(0.0, min(100.0, threshold * 100))

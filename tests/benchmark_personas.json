@@ -25,7 +25,7 @@
       "TotalCharges": 340.0
     },
     "expected_risk": "HIGH_RISK",
-    "expected_target_drivers": ["TechSupport_No", "OnlineSecurity_No", "InternetService_Fiber optic"],
+    "expected_target_drivers": ["TechSupport", "OnlineSecurity", "InternetService"],
     "expected_package_focus": "Tech Support & Security Bundle"
   },
   {
@@ -54,7 +54,7 @@
       "TotalCharges": 380.0
     },
     "expected_risk": "HIGH_RISK",
-    "expected_target_drivers": ["Contract_Month-to-month", "PaymentMethod_Electronic check"],
+    "expected_target_drivers": ["Contract", "PaymentMethod"],
     "expected_package_focus": "Contract Migration Shield"
   },
   {
@@ -83,7 +83,7 @@
       "TotalCharges": 2880.0
     },
     "expected_risk": "MODERATE_RISK",
-    "expected_target_drivers": ["Contract_Month-to-month"],
+    "expected_target_drivers": ["Contract"],
     "expected_package_focus": "Contract Migration Shield"
   },
   {
@@ -113,7 +113,7 @@
     },
     "expected_risk": "LOW_RISK",
     "expected_target_drivers": [],
-    "expected_package_focus": "Contract Migration Shield"
+    "expected_package_focus": "VIP Loyalty Appreciation"
   },
   {
     "persona_id": "P-05",
@@ -141,7 +141,7 @@
       "TotalCharges": 105.0
     },
     "expected_risk": "HIGH_RISK",
-    "expected_target_drivers": ["tenure", "MonthlyCharges", "Contract_Month-to-month"],
+    "expected_target_drivers": ["tenure", "MonthlyCharges", "Contract"],
     "expected_package_focus": "Contract Migration Shield"
   }
 ]
